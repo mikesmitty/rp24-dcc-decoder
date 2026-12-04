@@ -1,16 +1,8 @@
 package dcc
 
+// serviceModePacket handles a service mode instruction. Entering and leaving service
+// mode is handled by Decoder.trackServiceMode before we get here
 func (m *Message) serviceModePacket(b []byte) bool {
-	m.decoder.SetOpMode(ServiceMode)
-	/* TODO: Implement the ability to leave service mode
-	For now, service mode is hotel california. We'll depend on losing power to return to operations mode
-	if time.Now().Sub(m.decoder.lastSvcResetTime) > 20*time.Millisecond {
-		// If it's been more than 20ms since the last reset packet, service mode is no longer ready, back to operations mode
-		// Check to ensure we didn't receive a service mode packet before switching back to operations mode per S-9.2.3C
-		//m.decoder.SetOpMode(UndefinedMode)
-		return
-	} */
-
 	ack := false
 
 	// Direct CV Addressing commands

@@ -128,7 +128,38 @@ func (c *CVHandler) Set(cvNumber uint16, value uint8) bool {
 		// Don't allow setting of CV31/32 directly, only allow through Config Variable Access commands
 		return false
 	}
+	// Keep the callbacks' caches (e.g. the decoder's active and consist addresses) in step
+	// with CVs set by operations mode instructions, like IndexedSet does for CV writes
+	prev, _ := c.CVOk(cvNumber)
+	if !c.runCallbacks(cvNumber, value, prev) {
+		return false
+	}
 	return c.cvStore.Set(cvNumber, value)
+}
+
+// runCallbacks offers a new CV value to the CV's callbacks, returning false and rolling
+// all of them back to the previous value if any of them reject it
+func (c *CVHandler) runCallbacks(cvNumber uint16, value, prev uint8) bool {
+	callbacks, ok := c.cvCallbacks[cvNumber]
+	if !ok {
+		return true
+	}
+	rejected := false
+	for _, fn := range callbacks {
+		if !fn(cvNumber, value) {
+			fmt.Printf("CV %d rejected by callback\r\n", cvNumber)
+			rejected = true
+		}
+	}
+	if rejected {
+		// Run it back now ya'll
+		// Prod the callbacks to roll back their caches
+		for _, fn := range callbacks {
+			fn(cvNumber, prev)
+		}
+		return false
+	}
+	return true
 }
 
 // SetSync sets a CV and does not return until it is persisted to flash
@@ -162,24 +193,10 @@ func (c *CVHandler) IndexedSet(index, cvNumber uint16, value uint8) bool {
 		fmt.Printf("CV %d does not exist in index %d\r\n", cvNumber, index)
 		return false
 	}
-	rejected := false
 
 	// Run the callbacks first to make sure the value isn't rejected
-	if callbacks, ok := c.cvCallbacks[cvNumber]; ok {
-		for _, fn := range callbacks {
-			if !fn(cvNumber, value) {
-				fmt.Printf("CV %d rejected by callback\r\n", cvNumber)
-				rejected = true
-			}
-		}
-		if rejected {
-			// Run it back now ya'll
-			// Prod the callbacks to roll back their caches
-			for _, fn := range callbacks {
-				fn(cvNumber, prev)
-			}
-			return false
-		}
+	if !c.runCallbacks(cvNumber, value, prev) {
+		return false
 	}
 	return c.cvStore.Set(cvNumber, value)
 }
@@ -196,6 +213,14 @@ func (c *CVHandler) Reset(cvNumber uint16) bool {
 	if cvNumber == 31 || cvNumber == 32 {
 		// Don't allow resetting of CV31/32 directly, only allow through Config Variable Access commands
 		return true
+	}
+	def, ok := c.cvStore.Default(cvNumber)
+	if !ok {
+		return false // CV not found or unused
+	}
+	prev, _ := c.CVOk(cvNumber)
+	if !c.runCallbacks(cvNumber, def, prev) {
+		return false
 	}
 	return c.cvStore.Reset(cvNumber)
 }
