@@ -154,43 +154,16 @@ func (s *Store) LoadIndex(newIndex uint16) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	defer f.Close()
 
-	// If the file already exists, load the CVs we have been informed of by SetDefault()
-	if ok {
-		buf := []byte{0}
-		for cvNumber, data := range s.data {
-			if cvNumber < 1 {
-				continue
-			}
-			if (data.Flags & Persistent) != 0 {
-				// Read the CV from flash
-				_, err = f.Seek(int64(cvNumber-1), io.SeekStart)
-				if err != nil {
-					println("could not seek file: " + err.Error())
-					return false, nil
-				}
-				_, err = f.Read(buf)
-				if err != nil {
-					println("could not read from file: " + err.Error())
-					return false, nil
-				}
-			}
-		}
-	} else {
-		// If the file is new, pad it out to 256 bytes
-		_, err := f.Write(make([]byte, 256))
-		if err != nil {
-			return false, err
-		}
-		err = f.(*littlefs.File).Sync()
-		if err != nil {
-			return false, err
-		}
+	// Load the CVs we have been informed of by SetDefault(), writing their defaults to a new file
+	if err := s.loadIndexFile(f.(*littlefs.File), ok); err != nil {
+		return false, err
 	}
 
 	// After successfully loading the index, set the index and index file
 	s.index = newIndex
-	s.indexFile = indexFileName(newIndex)
+	s.indexFile = newIndexFile
 
 	return ok, nil
 }
