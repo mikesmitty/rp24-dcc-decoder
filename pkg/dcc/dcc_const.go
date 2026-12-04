@@ -1,5 +1,18 @@
 package dcc
 
+import "time"
+
+const (
+	// CV29 bit 5: 0 = short address (CV1), 1 = extended address (CV17/18)
+	cv29ExtendedAddress = 0b00100000
+
+	// Service mode is left 20ms after the last valid reset or service mode instruction packet (S-9.2.3)
+	svcModeTimeout = 20 * time.Millisecond
+
+	// Basic acknowledgment is an increased load of at least 60mA for 6ms +/- 1ms (S-9.2.3)
+	ackPulseDuration = 6 * time.Millisecond
+)
+
 const (
 	// 2 MHz PIO clock for easy timing calculations
 	// 2 instructions per counter increment gives the counter in microseconds

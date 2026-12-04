@@ -46,6 +46,10 @@ type Motor struct {
 	emfTimer    *time.Timer
 	emfValue    float32
 
+	// controlMutex is held by each speed control step and back-EMF measurement, and by
+	// PauseControl, so the motor can be driven directly without the loops overriding it
+	controlMutex sync.Mutex
+
 	// Motor control state
 	currentSpeed    uint8     // Current speed step/speed table index
 	changeDirection bool      // Flag to indicate direction change commanded
@@ -103,8 +107,27 @@ func NewMotor(conf cv.Handler, hw *hal.HAL, pinA, pinB, emfA, emfB shared.Pin) *
 func (m *Motor) Run() {
 	for {
 		time.Sleep(m.pwmInterval)
-		m.runMotorControl()
+		m.controlStep()
 	}
+}
+
+// controlStep runs one iteration of the speed control loop unless control is paused
+func (m *Motor) controlStep() {
+	m.controlMutex.Lock()
+	defer m.controlMutex.Unlock()
+	m.runMotorControl()
+}
+
+// PauseControl stops the speed control and back-EMF loops from driving the motor until
+// ResumeControl is called, so the caller can drive it directly (e.g. for a service mode
+// acknowledgment pulse). It waits for a control step or back-EMF cutout in progress to finish
+func (m *Motor) PauseControl() {
+	m.controlMutex.Lock()
+}
+
+// ResumeControl hands the motor back to the speed control and back-EMF loops
+func (m *Motor) ResumeControl() {
+	m.controlMutex.Unlock()
 }
 
 // runMotorControl is the main control loop for the motor

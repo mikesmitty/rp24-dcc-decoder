@@ -1,5 +1,3 @@
-//go:build rp
-
 package dcc
 
 import (
@@ -118,6 +116,10 @@ func (d *Decoder) AdvancedAck(ch1, ch2 []byte) error {
 */
 
 func (d *Decoder) BasicAck() {
+	// Keep the speed control and back-EMF loops from cutting the pulse short
+	d.motor.PauseControl()
+	defer d.motor.ResumeControl()
+
 	// Pull all the power we can
 	d.motor.ApplyPWM(1.0)
 	for i := range d.outputPins {
@@ -125,7 +127,7 @@ func (d *Decoder) BasicAck() {
 	}
 
 	// Wait 6 +/- 1 ms
-	time.Sleep(4 * time.Millisecond)
+	time.Sleep(ackPulseDuration)
 
 	// Turn everything off again
 	d.motor.ApplyPWM(0.0)
