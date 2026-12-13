@@ -254,6 +254,128 @@ func TestProcessServiceModeWrite(t *testing.T) {
 	}
 }
 
+// acked reports whether the ack pin has been driven high since the last call
+func (p *ackPin) acked() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	acked := !p.high.IsZero()
+	p.high = time.Time{}
+	return acked
+}
+
+// TestServiceModeFactoryReset checks that a service mode write of 8 to CV8 is acked and
+// restores the default CVs, taking the decoder back to short address 3 and out of its consist
+func TestServiceModeFactoryReset(t *testing.T) {
+	// The reset stops the motor, which needs a real one
+	cvHandler := cv.NewCVHandler([]uint8{1, 0, 0})
+	m := motor.NewMotor(cvHandler, hal.NewHAL(), shared.MockPin(1), shared.MockPin(2), shared.MockPin(3), shared.MockPin(4))
+	pin := &ackPin{}
+	d, err := NewDecoder(cvHandler, m, 0, hal.NewHAL(), []shared.Pin{pin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := func(pkt []byte) {
+		t.Helper()
+		process(d, cvHandler, resetPacket)
+		process(d, cvHandler, pkt)
+		if d.opMode != ServiceMode {
+			t.Fatalf("op mode after % X = %d, want ServiceMode", pkt, d.opMode)
+		}
+	}
+
+	// Long address 1024 and consist address 5
+	for _, w := range []struct {
+		cv    byte
+		value byte
+	}{{17, 0xC4}, {18, 0x00}, {29, 0b00100110}, {19, 5}} {
+		service(packet(0b01111100, w.cv-1, w.value))
+	}
+	if !bytes.Equal(d.address, []byte{0xC4, 0x00}) || !bytes.Equal(d.consistAddress, []byte{5}) {
+		t.Fatalf("address % X consist % X before reset, want C4 00 and 05", d.address, d.consistAddress)
+	}
+	pin.acked()
+
+	service(packet(0b01111100, 7, 8))
+	if !pin.acked() {
+		t.Error("factory reset wasn't acked")
+	}
+	for cv, want := range map[uint16]uint8{17: 0, 18: 0, 19: 0, 29: 0b00000010, 8: 0x0D} {
+		if got := cvHandler.CV(cv); got != want {
+			t.Errorf("CV%d after factory reset = %d, want %d", cv, got, want)
+		}
+	}
+	if !bytes.Equal(d.address, []byte{3}) || len(d.consistAddress) != 0 {
+		t.Errorf("address % X consist % X after factory reset, want 03 and none", d.address, d.consistAddress)
+	}
+}
+
+// TestCV8WritesDontReset checks that only a service mode byte write of 8 to CV8 resets the
+// decoder. Other CV8 writes are refused as CV8 is read-only, and no operations mode packet
+// triggers a reset: XPOM's third address byte is the CV number - 1, so 8 addresses CV9
+func TestCV8WritesDontReset(t *testing.T) {
+	d, cvHandler, _ := newTestDecoder(t)
+	pin := &ackPin{}
+	d.outputPins = []shared.Pin{pin}
+	if !cvHandler.IndexedSetSync(0, 2, 99) {
+		t.Fatal("CV2 write failed")
+	}
+
+	for name, pkt := range map[string][]byte{
+		"byte write of 0x0D": packet(0b01111100, 7, 0x0D),
+		"bit write":          packet(0b01111000, 7, 0b11111000), // Bit 0 = 1, already set
+	} {
+		process(d, cvHandler, resetPacket)
+		process(d, cvHandler, pkt)
+		if d.opMode != ServiceMode {
+			t.Fatalf("op mode after service mode %s = %d, want ServiceMode", name, d.opMode)
+		}
+		if pin.acked() {
+			t.Errorf("service mode CV8 %s was acked, want it refused", name)
+		}
+	}
+
+	// One Message for every packet, as the decoder's monitor does, so XPOM sees its two
+	// identical packets
+	m := NewMessage(cvHandler, d)
+	for _, pkt := range [][]byte{
+		idlePacket,                     // Leaves service mode
+		idlePacket,                     // Enters operations mode
+		packet(0x03, 0b11101100, 7, 8), // Long form CV8 write
+		packet(0x00, 0b11101100, 7, 8), // The same to the broadcast address
+		packet(0x03, 0b11101100, 0, 0, 8, 77),
+		packet(0x03, 0b11101100, 0, 0, 8, 77),
+	} {
+		m.AddBytes(pkt)
+		m.Process()
+		m.Reset()
+	}
+	if d.opMode != OperationsMode {
+		t.Fatalf("op mode = %d, want OperationsMode", d.opMode)
+	}
+	for cv, want := range map[uint16]uint8{2: 99, 8: 0x0D, 9: 77} {
+		if got := cvHandler.CV(cv); got != want {
+			t.Errorf("CV%d = %d, want %d", cv, got, want)
+		}
+	}
+}
+
+// TestXPOMWriteBits checks that an XPOM bit write (data byte 1111-DBBB) sets the addressed
+// bit instead of misreading the packet as a long form command
+func TestXPOMWriteBits(t *testing.T) {
+	d, cvHandler, _ := newTestDecoder(t)
+	m := NewMessage(cvHandler, d)
+	// Set bit 0 of CV9 (default 40). The address bytes are CV31, CV32 and the CV number - 1
+	pkt := packet(0x03, 0b11101000, 0, 0, 8, 0b11111000)
+	for range 2 {
+		m.AddBytes(pkt)
+		m.Process()
+		m.Reset()
+	}
+	if got := cvHandler.CV(9); got != 41 {
+		t.Errorf("CV9 after XPOM bit write = %d, want 41", got)
+	}
+}
+
 func TestAddressCVs(t *testing.T) {
 	d, cvHandler, _ := newTestDecoder(t)
 	expect := func(addr, consist []byte) {

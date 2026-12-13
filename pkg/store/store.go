@@ -196,11 +196,22 @@ func (s *Store) Reset(cvNumber uint16) bool {
 	return true
 }
 
-// ResetAllCVs resets all used CVs to their default values
-func (s *Store) ResetAll() {
-	for cvNumber := range s.data {
-		s.Reset(cvNumber)
+// ResetAll resets all used CVs to their default values. Unless running async, the changes
+// are persisted together in one flash write rather than one write per CV like Reset
+func (s *Store) ResetAll() bool {
+	changed := false
+	for cvNumber, data := range s.data {
+		if data.Value != data.Default {
+			data.Value = data.Default
+			data.Flags |= Dirty
+			s.data[cvNumber] = data
+			changed = true
+		}
 	}
+	if !changed || s.async {
+		return true
+	}
+	return s.ProcessChanges()
 }
 
 // Clear empties the CV store in preparation for loading a new index

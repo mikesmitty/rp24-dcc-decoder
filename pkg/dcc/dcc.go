@@ -163,6 +163,14 @@ func (d *Decoder) Reset() {
 	immediate stop. */
 }
 
+// factoryReset restores every CV to its default. The address and every motor setting are
+// about to change, so the motor is stopped first
+func (d *Decoder) factoryReset() bool {
+	println("factory reset requested, restoring CV defaults")
+	d.motor.SetSpeed(1, d.motor.Direction() == motor.Reverse) // Speed 1 is an emergency stop
+	return d.cv.ResetAll()
+}
+
 func (d *Decoder) RegisterCallbacks() {
 	d.cv.RegisterCallback(1, d.CVCallback())
 	for i := uint16(17); i <= 22; i++ {

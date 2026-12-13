@@ -61,7 +61,9 @@ func TestResetAllCVs(t *testing.T) {
 	cvTable.SetDefault(2, 0, Volatile)
 	cvTable.Set(1, 10)
 	cvTable.Set(2, 20)
-	cvTable.ResetAll()
+	if !cvTable.ResetAll() {
+		t.Errorf("ResetAll failed")
+	}
 
 	tests := []struct {
 		cvNumber      uint16

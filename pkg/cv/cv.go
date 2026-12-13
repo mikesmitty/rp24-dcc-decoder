@@ -17,7 +17,7 @@ type Handler interface {
 	IndexedSet(uint16, uint16, uint8) bool
 	IndexedSetSync(uint16, uint16, uint8) bool
 	Reset(uint16) bool
-	ResetAll()
+	ResetAll() bool
 	ProcessChanges()
 	RegisterCallback(uint16, shared.CVCallbackFunc)
 	IndexPage(...uint8) uint16
@@ -225,8 +225,36 @@ func (c *CVHandler) Reset(cvNumber uint16) bool {
 	return c.cvStore.Reset(cvNumber)
 }
 
-func (c *CVHandler) ResetAll() {
-	c.cvStore.ResetAll()
+// ResetAll restores every CV to its default, as a factory reset (triggered by the DCC layer
+// only for a service mode write of 8 to CV8), then passes the new values
+// of the CVs that changed to their callbacks so cached state like the decoder's address
+// follows. The callbacks run after the whole reset because the defaults are only
+// consistent as a set: one CV's callback can read another's new value, whatever the order.
+func (c *CVHandler) ResetAll() bool {
+	prev := make(map[uint16]uint8, len(c.cvCallbacks))
+	for cvNumber := range c.cvCallbacks {
+		prev[cvNumber], _ = c.cvStore.CV(cvNumber)
+	}
+
+	ok := c.cvStore.ResetAll()
+	if !ok {
+		println("could not save CV defaults to flash")
+	}
+
+	for cvNumber, callbacks := range c.cvCallbacks {
+		value, _ := c.cvStore.CV(cvNumber)
+		if value == prev[cvNumber] {
+			continue
+		}
+		for _, fn := range callbacks {
+			if !fn(cvNumber, value) {
+				// The store already holds the default, there's nothing to roll back to
+				fmt.Printf("CV %d default rejected by callback\r\n", cvNumber)
+				ok = false
+			}
+		}
+	}
+	return ok
 }
 
 func (c *CVHandler) ProcessChanges() {
