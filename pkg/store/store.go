@@ -1,11 +1,15 @@
 package store
 
 import (
+	"io"
 	"runtime"
 	"time"
 
 	"tinygo.org/x/tinyfs"
 )
+
+// indexFileSize is the size of a CV index file: one byte per CV, CV1 at offset 0
+const indexFileSize = 256
 
 // CVFlags uses a bitmap for efficient storage and checking
 type CVFlags uint8
@@ -70,6 +74,61 @@ func (s *Store) SetDefault(cvNumber uint16, defaultValue uint8, flags CVFlags) {
 		Default: defaultValue,
 		Flags:   flags,
 	}
+}
+
+// Default retrieves the default value of a CV
+func (s *Store) Default(cvNumber uint16) (uint8, bool) {
+	data, ok := s.data[cvNumber]
+	if !ok {
+		return 0, false // CV not found or unused
+	}
+	return data.Default, true
+}
+
+// indexFile is the part of a littlefs file used to load a CV index
+type indexFile interface {
+	io.ReadWriteSeeker
+	Sync() error
+}
+
+// loadIndexFile loads the persistent CVs registered with SetDefault from an index file,
+// then writes their defaults to any part of the file that doesn't exist yet (all of it
+// for a new file) so CVs that were never written read back as their defaults, not 0.
+// Read-only CVs keep their firmware default rather than whatever was saved.
+func (s *Store) loadIndexFile(f indexFile, exists bool) error {
+	img := make([]byte, indexFileSize)
+	saved := 0
+	if exists {
+		var err error
+		saved, err = io.ReadFull(f, img)
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			return err
+		}
+	}
+
+	for cvNumber, data := range s.data {
+		if cvNumber < 1 || int(cvNumber) > len(img) || (data.Flags&Persistent) == 0 {
+			continue
+		}
+		i := int(cvNumber) - 1
+		if i >= saved {
+			img[i] = data.Default
+		} else if (data.Flags & ReadOnly) == 0 {
+			data.Value = img[i]
+			s.data[cvNumber] = data
+		}
+	}
+
+	if saved == len(img) {
+		return nil
+	}
+	if _, err := f.Seek(int64(saved), io.SeekStart); err != nil {
+		return err
+	}
+	if _, err := f.Write(img[saved:]); err != nil {
+		return err
+	}
+	return f.Sync()
 }
 
 // SetReadOnly sets a CV to read-only
@@ -137,11 +196,22 @@ func (s *Store) Reset(cvNumber uint16) bool {
 	return true
 }
 
-// ResetAllCVs resets all used CVs to their default values
-func (s *Store) ResetAll() {
-	for cvNumber := range s.data {
-		s.Reset(cvNumber)
+// ResetAll resets all used CVs to their default values. Unless running async, the changes
+// are persisted together in one flash write rather than one write per CV like Reset
+func (s *Store) ResetAll() bool {
+	changed := false
+	for cvNumber, data := range s.data {
+		if data.Value != data.Default {
+			data.Value = data.Default
+			data.Flags |= Dirty
+			s.data[cvNumber] = data
+			changed = true
+		}
 	}
+	if !changed || s.async {
+		return true
+	}
+	return s.ProcessChanges()
 }
 
 // Clear empties the CV store in preparation for loading a new index

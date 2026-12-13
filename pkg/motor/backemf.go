@@ -33,9 +33,16 @@ func (m *Motor) setupADC(direction Direction) {
 func (m *Motor) RunEMF() {
 	for {
 		time.Sleep(m.emfInterval)
-		if !m.DisablePID {
-			m.emfValue = m.measureBackEMF()
-		}
+		m.emfStep()
+	}
+}
+
+// emfStep takes one back-EMF measurement unless control is paused
+func (m *Motor) emfStep() {
+	m.controlMutex.Lock()
+	defer m.controlMutex.Unlock()
+	if !m.DisablePID {
+		m.emfValue = m.measureBackEMF()
 	}
 }
 

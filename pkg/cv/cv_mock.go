@@ -54,7 +54,8 @@ func (m *MockHandler) Reset(cv uint16) bool {
 	return m.returnValue
 }
 
-func (m *MockHandler) ResetAll() {
+func (m *MockHandler) ResetAll() bool {
+	return m.returnValue
 }
 
 func (m *MockHandler) ProcessChanges() {

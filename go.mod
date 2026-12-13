@@ -1,6 +1,6 @@
 module github.com/mikesmitty/rp24-dcc-decoder
 
-go 1.25.0
+go 1.26.0
 
 require github.com/tinygo-org/pio v0.3.0
 

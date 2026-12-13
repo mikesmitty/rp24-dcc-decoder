@@ -198,6 +198,11 @@ func TestAddressMatch(t *testing.T) {
 			address: []byte{0x01, 0x02, 0x03, 0x04},
 			want:    false,
 		},
+		{
+			name:    "Empty address",
+			address: []byte{},
+			want:    false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -225,11 +230,13 @@ func TestMessageType(t *testing.T) {
 			expectedType: ServiceMsg,
 		},
 		{
-			name:         "Service mode packet with svcModeReady",
+			// Entering service mode after a reset is trackServiceMode's job, until it does
+			// 112-127 are short addresses in operations mode
+			name:         "Short address 127 with svcModeReady",
 			buffer:       []byte{0x7F}, // 0x7F = 127 decimal
 			opMode:       OperationsMode,
 			svcModeReady: true,
-			expectedType: ServiceMsg,
+			expectedType: ExtendedMsg,
 		},
 		{
 			name:         "Extended message format (0-127)",

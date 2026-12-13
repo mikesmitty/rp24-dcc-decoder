@@ -1,6 +1,7 @@
 package dcc
 
 import (
+	"bytes"
 	"errors"
 	"time"
 
@@ -32,9 +33,11 @@ type Decoder struct {
 	rcTxPin    shared.Pin
 	rcTxQueued bool
 
-	opMode           opMode
-	lastSvcResetTime time.Time
-	svcModeReady     bool
+	// Service mode state per S-9.2.3
+	opMode        opMode
+	lastSvcTime   time.Time // Last valid reset or service mode instruction packet
+	lastSvcPacket []byte    // Last service mode instruction packet, ignored after leaving service mode
+	svcModeReady  bool      // The last valid packet was a reset, a service mode packet now enters service mode
 
 	outputCallbacks map[uint16][]shared.OutputCallback
 	outputMapsFwd   map[uint16]uint16
@@ -88,22 +91,6 @@ func (d *Decoder) SetAddress(addr uint16) error {
 	return nil
 }
 
-func (d *Decoder) setAddress(addr uint16) error {
-	if addr == 0 || addr > 10239 {
-		return errors.New("address out of range")
-	}
-
-	d.address = d.address[:0]
-	if addr > 127 {
-		d.address = append(d.address, 0xC0|byte(addr>>8))
-		d.address = append(d.address, byte(addr))
-	} else {
-		d.address = append(d.address, byte(addr))
-	}
-
-	return nil
-}
-
 // Enable or disable the DCC reader
 func (d *Decoder) Enable(enabled bool) {
 	d.sm.SetEnabled(enabled)
@@ -113,27 +100,75 @@ func (d *Decoder) OpMode() opMode {
 	return d.opMode
 }
 
-func (d *Decoder) SetOpMode(mode opMode) {
-	if mode == ServiceMode {
-		// If we've received a service mode reset packet re-up the 20ms timer
-		d.lastSvcResetTime = time.Now()
-		d.svcModeReady = true
-	} else {
-		d.svcModeReady = false
+// trackServiceMode applies the S-9.2.3 service mode entry and exit rules to a valid packet
+// (checksum included) before any address filtering, as they depend on every packet on the
+// track. It returns service if the packet is a service mode instruction to act on, and
+// drop if the packet must be ignored entirely.
+//
+//   - A service mode instruction packet (first byte 112-127) immediately preceded by a
+//     reset packet enters service mode. Otherwise it's an operations mode packet for one
+//     of the short addresses 112-127.
+//   - Service mode is left, without entering operations mode, on any non-service-mode
+//     instruction packet or 20ms after the last valid reset or service mode instruction.
+//   - After that, operations mode is only re-entered on a valid operations mode packet
+//     that isn't identical to the last service mode packet.
+func (d *Decoder) trackServiceMode(b []byte, now time.Time) (service, drop bool) {
+	if d.opMode == ServiceMode && now.Sub(d.lastSvcTime) > svcModeTimeout {
+		d.opMode = UndefinedMode
 	}
-	d.opMode = mode
-	// TODO: Handle exiting service mode
+	resetPreceded := d.svcModeReady && now.Sub(d.lastSvcTime) <= svcModeTimeout
+	d.svcModeReady = false
+
+	switch {
+	case isResetPacket(b):
+		// Arms service mode entry for the next packet, and keeps service mode alive.
+		// It's only executed as a decoder reset while in operations mode
+		d.svcModeReady = true
+		d.lastSvcTime = now
+		if d.opMode == ServiceMode {
+			return false, true
+		}
+
+	case len(b) > 0 && b[0] >= 112 && b[0] <= 127 && (d.opMode == ServiceMode || resetPreceded):
+		d.opMode = ServiceMode
+		d.lastSvcTime = now
+		d.lastSvcPacket = append(d.lastSvcPacket[:0], b...)
+		return true, false
+
+	case d.opMode == ServiceMode:
+		// Non-service-mode instruction packet, leave service mode but don't act on it
+		d.opMode = UndefinedMode
+		return false, true
+
+	case d.opMode == UndefinedMode && bytes.Equal(b, d.lastSvcPacket):
+		// A repeat of the service mode packet isn't an operations mode packet
+		return false, true
+	}
+
+	d.opMode = OperationsMode
+	return false, false
+}
+
+// isResetPacket checks for the Digital Decoder Reset packet, 00000000 00000000 00000000
+func isResetPacket(b []byte) bool {
+	return len(b) == 3 && b[0] == 0 && b[1] == 0 && b[2] == 0
 }
 
 func (d *Decoder) Reset() {
-	d.lastSvcResetTime = time.Now()
-	d.svcModeReady = true
 	// TODO: Implement reset packet handling
 	/* When a Digital Decoder receives a Digital Decoder Reset Packet, it shall erase all
 	volatile memory (including any speed and direction data), and return to its normal
 	power-up state. If the Digital Decoder is operating a locomotive at a non-zero speed
 	when it receives a Digital Decoder Reset, it shall bring the locomotive to an
 	immediate stop. */
+}
+
+// factoryReset restores every CV to its default. The address and every motor setting are
+// about to change, so the motor is stopped first
+func (d *Decoder) factoryReset() bool {
+	println("factory reset requested, restoring CV defaults")
+	d.motor.SetSpeed(1, d.motor.Direction() == motor.Reverse) // Speed 1 is an emergency stop
+	return d.cv.ResetAll()
 }
 
 func (d *Decoder) RegisterCallbacks() {
@@ -157,23 +192,32 @@ func (d *Decoder) CVCallback() shared.CVCallbackFunc {
 			if value < 1 || value > 127 {
 				return false
 			}
-			d.setAddress(uint16(value))
+			if d.cv.CV(29)&cv29ExtendedAddress == 0 {
+				d.address = append(d.address[:0], value)
+			}
 
 		case 17, 18:
-			cv17 := d.cv.CV(17)
+			// Set the extended address. CV17 and CV18 are written one at a time, so only
+			// switch over once they form a valid address, keeping the old one until then
+			cv17, cv18 := d.cv.CV(17), d.cv.CV(18)
 			if cvNumber == 17 {
 				cv17 = value
+			} else {
+				cv18 = value
 			}
-			return d.setExtendedAddress(cv17)
+			if d.cv.CV(29)&cv29ExtendedAddress != 0 && validExtendedAddress(cv17, cv18) {
+				d.address = append(d.address[:0], cv17, cv18)
+			}
 
 		case 19, 20:
-			// Set the consist address bytes
-			// TODO: Add validation around CV19 value in extended address mode when standardized
-			if len(d.address) < int(cvNumber)-18 {
-				d.address = append(d.address, value)
+			// Set the consist address
+			cv19, cv20 := d.cv.CV(19), d.cv.CV(20)
+			if cvNumber == 19 {
+				cv19 = value
 			} else {
-				d.address[cvNumber-19] = value
+				cv20 = value
 			}
+			return d.setConsistAddress(cv19, cv20)
 
 		case 21:
 			// Convert CV21 to a bitmask for enabling the functions via consist address (F1-F8)
@@ -200,12 +244,19 @@ func (d *Decoder) CVCallback() shared.CVCallbackFunc {
 
 		case 29:
 			// CV29 bit 5: 0 = short address, 1 = extended address
-			if (value & 0b00100000) != 0 {
-				return d.setExtendedAddress(d.cv.CV(17))
+			// Reject switching to an address that isn't valid so the decoder stays reachable
+			if (value & cv29ExtendedAddress) != 0 {
+				cv17, cv18 := d.cv.CV(17), d.cv.CV(18)
+				if !validExtendedAddress(cv17, cv18) {
+					return false
+				}
+				d.address = append(d.address[:0], cv17, cv18)
 			} else {
-				// Clear bit 5 and use the short address
-				d.address = append(d.address[:0], d.cv.CV(1))
-				return false
+				cv1 := d.cv.CV(1)
+				if cv1 < 1 || cv1 > 127 {
+					return false
+				}
+				d.address = append(d.address[:0], cv1)
 			}
 		case 33:
 			// Configure function mapping to output F0f
@@ -236,15 +287,32 @@ func (d *Decoder) CVCallback() shared.CVCallbackFunc {
 	}
 }
 
-func (d *Decoder) setExtendedAddress(cv17 uint8) bool {
-	if cv17 >= 192 && cv17 <= 231 {
-		// If CV17 is 192 and CV18 is 0 the long address would be 0, abort
-		if cv17 == 192 && d.cv.CV(18) == 0 {
-			return false
+// validExtendedAddress checks that CV17/18 hold an extended address in the range 1-10239.
+// CV17 must be 192-231 (11000000-11100111) and the address can't be 0
+func validExtendedAddress(cv17, cv18 uint8) bool {
+	return cv17 >= 192 && cv17 <= 231 && !(cv17 == 192 && cv18 == 0)
+}
+
+// setConsistAddress updates the consist address from CV19 and CV20 (draft S-9.2.2). CV19
+// bit 7 is the direction within the consist, not part of the address. With CV20 at 0,
+// CV19 bits 0-6 are a 7-bit consist address. Otherwise the consist uses the 14-bit
+// address CV20 * 100 + CV19 bits 0-6, tolerating CV19 values above 99, and an address
+// above 10239 means the decoder isn't in a consist. So does CV19 bits 0-6 = CV20 = 0.
+//
+// All of CV20 counts towards the address, so a CV20 with bit 7 set (RCN-225's RailCom
+// lead loco flag) is always above 10239 and takes the decoder out of the consist.
+func (d *Decoder) setConsistAddress(cv19, cv20 uint8) bool {
+	low := uint16(cv19 & 0x7F)
+
+	d.consistAddress = d.consistAddress[:0]
+	if cv20 == 0 {
+		if low != 0 {
+			d.consistAddress = append(d.consistAddress, byte(low))
 		}
-		// Otherwise, if CV17 is valid, set bit 5 and enable it
-		d.address = append(d.address[:0], 0xC0|cv17)
-		d.address = append(d.address, d.cv.CV(18))
+		return true
+	}
+	if addr := uint16(cv20)*100 + low; addr <= 10239 {
+		d.consistAddress = append(d.consistAddress, 0xC0|byte(addr>>8), byte(addr))
 	}
 	return true
 }

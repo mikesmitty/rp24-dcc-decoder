@@ -50,7 +50,10 @@ func (m *Message) handleXPOM(b []byte) bool {
 
 	// seq := b[0] & 0b11 // TODO: What is this for?
 	// Find in https://www.nmra.org/sites/default/files/standards/sandrp/Draft/DCC/s-9.3.2_bi-directional_communication.pdf
+	// The first two address bytes hold CV31 and CV32, and the third is the CV number - 1
+	// like the second byte of the long form CV access command (RCN-214)
 	index := m.cv.IndexPage(b[1], b[2])
+	cvNum := uint16(b[3]) + 1
 	switch (b[0] >> 2) & 0b11 {
 	case 0b01:
 		// Read bytes
@@ -62,22 +65,24 @@ func (m *Message) handleXPOM(b []byte) bool {
 			return false
 		}
 		for i, v := range b[4:] {
-			if !m.cv.IndexedSet(index, uint16(b[3])+uint16(i), v) {
+			if !m.cv.IndexedSet(index, cvNum+uint16(i), v) {
 				return false
 			}
 		}
 	case 0b10:
-		// Write bits
-		if len(b) < 5 {
+		// Write bits, the data byte is 1111-DBBB
+		if len(b) < 5 || b[4]&0b11110000 != 0b11110000 {
 			return false
 		}
-		m.cvCommand(index, b[3:])
+		if !m.bitCommand(index, cvNum, b[4]) {
+			return false
+		}
 	}
 
 	// Return the four bytes via BiDi communication
 	for i := range uint16(4) {
 		// FIXME: Do BiDi communication
-		m.cv.IndexedCV(index, uint16(b[3])+i)
+		m.cv.IndexedCV(index, cvNum+i)
 	}
 
 	return true

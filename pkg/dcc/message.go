@@ -2,6 +2,7 @@ package dcc
 
 import (
 	"sync"
+	"time"
 
 	"github.com/mikesmitty/rp24-dcc-decoder/pkg/cv"
 	"github.com/mikesmitty/rp24-dcc-decoder/pkg/motor"
@@ -102,8 +103,15 @@ func (m *Message) Process() {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 
-	if !m.decoder.Snoop && (!m.checkAddress() || m.addr == UnknownAddress) {
-		// Ignore messages not addressed to us if we're not being nosy
+	// Service mode entry and exit depend on every valid packet, whoever it's addressed to
+	service, drop := m.decoder.trackServiceMode(m.buf, time.Now())
+	if drop {
+		return
+	}
+
+	// Service mode instructions aren't addressed to a decoder, their first byte is the
+	// instruction. Everything else must be addressed to us unless we're being nosy
+	if !service && !m.decoder.Snoop && (!m.checkAddress() || m.addr == UnknownAddress) {
 		return
 	}
 
@@ -146,7 +154,8 @@ func (m *Message) messageType() MessageType {
 
 	b := m.buf[0]
 
-	if m.decoder.opMode == ServiceMode || m.decoder.svcModeReady {
+	// trackServiceMode has already entered service mode if this is a service mode packet
+	if m.decoder.opMode == ServiceMode {
 		if b >= 112 && b <= 127 {
 			// Received a service mode packet
 			return ServiceMsg
@@ -269,7 +278,8 @@ func (m *Message) checkAddress() bool {
 
 // addressMatch checks if the first bytes of the message match the provided buffer
 func (m *Message) addressMatch(b []byte) bool {
-	if len(b) > len(m.buf) {
+	// An empty address (e.g. no consist address set) matches nothing
+	if len(b) == 0 || len(b) > len(m.buf) {
 		return false
 	}
 	for i, v := range b {
