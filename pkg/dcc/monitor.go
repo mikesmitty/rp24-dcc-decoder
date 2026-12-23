@@ -21,6 +21,7 @@ func (d *Decoder) Monitor() {
 	msg := NewMessage(d.cv, d)
 
 	i := 0
+	preambleOnes := 0
 	state := Preamble
 	for {
 		// Save the wave time readings in the ring buffer so we don't lose any
@@ -42,26 +43,29 @@ func (d *Decoder) Monitor() {
 				bit = 1
 			} else if ticks < tr0Min || ticks > tr0Max {
 				// Noise
+				state = Preamble
+				preambleOnes = 0
+				i = 0
+				out = 0
+				msg.Reset()
 				continue
 			}
 
-			// Increment the bit counter
-			i++
-
 			switch state {
 			case Preamble:
-				// Waiting for the preamble count to be satisfied
-				if bit == 0 {
-					if i >= preambleLength {
-						// Preamble terminator bit received, ready to decode data
+				if bit == 1 {
+					if preambleOnes < preambleLength {
+						preambleOnes++
+					}
+				} else {
+					if preambleOnes >= preambleLength {
 						state = Bits
 						i = 0
-					} else {
-						// Reset the bit counter, we got a premature terminating bit
-						i = 0
 					}
+					preambleOnes = 0
 				}
 			case Bits:
+				i++
 				// Shift in a zero bit
 				out <<= 1
 				// Set it to 1

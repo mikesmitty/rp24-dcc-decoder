@@ -8,7 +8,52 @@ import (
 	"github.com/mikesmitty/rp24-dcc-decoder/internal/shared"
 	"github.com/mikesmitty/rp24-dcc-decoder/pkg/cv"
 	"github.com/mikesmitty/rp24-dcc-decoder/pkg/hal"
+	"github.com/mikesmitty/rp24-dcc-decoder/pkg/iir"
 )
+
+func TestEmergencyStopClearsPendingDirectionChange(t *testing.T) {
+	defer func() {
+		hal.PWMSetDutyHook = nil
+	}()
+
+	pwmA := &hal.SimplePWM{}
+	pwmB := &hal.SimplePWM{}
+	duties := make(map[*hal.SimplePWM]float32)
+	hal.PWMSetDutyHook = func(pwm *hal.SimplePWM, duty float32) {
+		duties[pwm] = duty
+	}
+
+	m := &Motor{
+		pwmA:            pwmA,
+		pwmB:            pwmB,
+		currentSpeed:    12,
+		rawSpeed:        12,
+		targetSpeed:     14,
+		targetRaw:       14,
+		reverse:         false,
+		changeDirection: true,
+		speedAfterStop:  9,
+		speedMode:       SpeedMode28,
+		emfA:            shared.MockPin(1),
+		emfB:            shared.MockPin(2),
+		iir:             iir.NewIIRFilter(0.7),
+	}
+
+	m.SetSpeed(1, true)
+
+	if duties[pwmA] != 0 || duties[pwmB] != 0 {
+		t.Fatalf("emergency stop PWM duties = (%v, %v), want (0, 0)", duties[pwmA], duties[pwmB])
+	}
+	if m.currentSpeed != 0 || m.rawSpeed != 0 || m.targetSpeed != 0 || m.targetRaw != 0 {
+		t.Fatalf("emergency stop speed state = current:%d raw:%v target:%d targetRaw:%v, want all zero", m.currentSpeed, m.rawSpeed, m.targetSpeed, m.targetRaw)
+	}
+	if m.changeDirection || m.speedAfterStop != 0 {
+		t.Fatalf("pending direction state survived emergency stop: changeDirection=%t speedAfterStop=%d", m.changeDirection, m.speedAfterStop)
+	}
+	if !m.reverse {
+		t.Fatal("emergency stop did not retain the commanded direction")
+	}
+}
 
 // TestPauseControlHoldsOffLoops checks that while control is paused neither the back-EMF
 // cutout nor the speed control step can stop the motor or restore the control loop duty,

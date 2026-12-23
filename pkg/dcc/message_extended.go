@@ -30,6 +30,14 @@ func (m *Message) extendedPacket(b []byte) bool {
 		// Speed and Direction Instruction
 		speed, reverse, ok := m.motionCommand(b[fb : l-1])
 		if ok {
+			if speed == 1 {
+				if !m.decoder.emergencyStopReported {
+					println("DCC emergency stop received")
+					m.decoder.emergencyStopReported = true
+				}
+			} else {
+				m.decoder.emergencyStopReported = false
+			}
 			m.decoder.motor.SetSpeed(speed, reverse)
 		}
 		return ok
