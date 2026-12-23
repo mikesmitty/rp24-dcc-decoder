@@ -19,10 +19,10 @@ const (
 	smFreq = 2_000_000
 
 	maxMsgLength     = 11
-	preambleLength   = 11
+	preambleLength   = 10
 	rcCutoutStartMin = 26
 	rcCutoutStartMax = 32
-	tr1MinTime       = 52
+	tr1MinTime       = 48
 	tr1MaxTime       = 64
 	tr0MinTime       = 90
 	tr0MaxTime       = 10_000

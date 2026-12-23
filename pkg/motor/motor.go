@@ -185,14 +185,17 @@ func (m *Motor) SetSpeedMode(mode SpeedMode) {
 }
 
 func (m *Motor) SetSpeed(speed uint8, reverse bool) {
-	// Update direction
-	m.changeDirection = m.reverse != reverse
-
-	// Handle emergency stop (speed value 1)
 	if speed == 1 {
 		m.emergencyStop()
+		if m.reverse != reverse {
+			m.reverse = reverse
+			m.setupADC(m.Direction())
+		}
 		return
 	}
+
+	// Update direction
+	m.changeDirection = m.reverse != reverse
 
 	if m.targetSpeed == speed && !m.changeDirection {
 		return
@@ -220,6 +223,8 @@ func (m *Motor) emergencyStop() {
 	m.currentSpeed = 0
 	m.rawSpeed = 0.0
 	m.setTargetSpeed(0)
+	m.changeDirection = false
+	m.speedAfterStop = 0
 	m.pid.Reset()
 	m.updatePIDConfig()
 }

@@ -23,10 +23,11 @@ type Decoder struct {
 	offset uint8
 	buf    *ringbuffer.RingBuffer[uint32]
 
-	address            []byte
-	consistAddress     []byte
-	Snoop              bool
-	checksumErrorCount uint32
+	address               []byte
+	consistAddress        []byte
+	Snoop                 bool
+	checksumErrorCount    uint32
+	emergencyStopReported bool
 
 	capPin     shared.Pin
 	outputPins []shared.Pin

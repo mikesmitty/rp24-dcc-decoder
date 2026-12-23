@@ -191,6 +191,96 @@ func process(d *Decoder, cvHandler cv.Handler, pkt []byte) {
 	m.Process()
 }
 
+type monitorTestStateMachine struct {
+	samples  []uint32
+	finished bool
+}
+
+var monitorTestFinished = &struct{}{}
+
+func (sm *monitorTestStateMachine) IsRxFIFOEmpty() bool {
+	if len(sm.samples) > 0 {
+		return false
+	}
+	if sm.finished {
+		panic(monitorTestFinished)
+	}
+	sm.finished = true
+	return true
+}
+
+func (sm *monitorTestStateMachine) IsRxFIFOFull() bool  { return false }
+func (sm *monitorTestStateMachine) RxFIFOLevel() uint32 { return uint32(len(sm.samples)) }
+func (sm *monitorTestStateMachine) SetEnabled(bool)     {}
+func (sm *monitorTestStateMachine) RxGet() uint32 {
+	sample := sm.samples[0]
+	sm.samples = sm.samples[1:]
+	return sample
+}
+
+func TestMonitorPreambleAndPacketBits(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		preamble   int
+		noise      bool
+		recover    bool
+		wantOutput bool
+	}{
+		{name: "nine ones rejected", preamble: 9},
+		{name: "ten ones accepted", preamble: 10, wantOutput: true},
+		{name: "twelve ones accepted", preamble: 12, wantOutput: true},
+		{name: "fourteen ones accepted", preamble: 14, wantOutput: true},
+		{name: "invalid timing inside packet rejected", preamble: 14, noise: true},
+		{name: "clean packet after invalid timing accepted", preamble: 14, noise: true, recover: true, wantOutput: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			d, _, recorder := newTestDecoder(t)
+			sm := &monitorTestStateMachine{}
+			for range test.preamble {
+				sm.samples = append(sm.samples, 60)
+			}
+			sm.samples = append(sm.samples, 110)
+			for index, value := range loco3FL {
+				if index > 0 {
+					sm.samples = append(sm.samples, 110)
+				}
+				for mask := byte(0x80); mask != 0; mask >>= 1 {
+					if value&mask != 0 {
+						sm.samples = append(sm.samples, 60)
+					} else {
+						sm.samples = append(sm.samples, 110)
+					}
+					if test.noise && index == 0 && mask == 0x10 {
+						sm.samples = append(sm.samples, 80)
+					}
+				}
+			}
+			sm.samples = append(sm.samples, 60)
+			if test.recover {
+				for _, sample := range sm.samples {
+					if sample != 80 {
+						sm.samples = append(sm.samples, sample)
+					}
+				}
+			}
+			d.sm = sm
+			func() {
+				defer func() {
+					if recovered := recover(); recovered != monitorTestFinished {
+						t.Fatalf("monitor stopped unexpectedly: %v", recovered)
+					}
+				}()
+				d.Monitor()
+			}()
+			if test.wantOutput {
+				recorder.expect(t, map[uint16]bool{0: true})
+			} else {
+				recorder.expect(t, map[uint16]bool{})
+			}
+		})
+	}
+}
+
 func TestProcessAddressFiltering(t *testing.T) {
 	d, cvHandler, r := newTestDecoder(t)
 	if !bytes.Equal(d.address, []byte{3}) || len(d.consistAddress) != 0 {
